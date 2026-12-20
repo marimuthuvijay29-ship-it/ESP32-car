@@ -1,0 +1,203 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <BluetoothSerial.h>
+
+// 1. Wi-Fi மற்றும் Gemini AI விவரங்கள் (இதை மட்டும் மாற்றவும்)
+const char* ssid = "YOUR_WIFI_NAME";          // உங்கள் ஹாட்ஸ்பாட் பெயர்
+const char* password = "YOUR_WIFI_PASSWORD";  // உங்கள் ஹாட்ஸ்பாட் பாஸ்வேர்டு
+String geminiApiKey = "YOUR_GEMINI_API_KEY";  // உங்கள் Gemini API Key
+
+// 2. OLED டிஸ்ப்ளே அமைப்புகள் (0.96 inch I2C)
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// 3. மோட்டார் பின் (Motor Pins - L298N / DRV8833)
+#define IN1 13
+#define IN2 12
+#define IN3 14
+#define IN4 27
+
+// 4. ஸ்பீக்கர் பின் (PAM8403 Audio Out)
+#define SPEAKER_PIN 25 
+
+BluetoothSerial SerialBT;
+unsigned long lastBlink = 0;
+bool eyesOpen = true;
+bool isSpeaking = false;
+
+void setup() {
+  Serial.begin(115200);
+  
+  // மோட்டார் பின்கள்
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+  stopCar();
+
+  // Bluetooth தொடக்கம்
+  SerialBT.begin("My_AI_Robot_Car"); 
+
+  // OLED டிஸ்ப்ளே தொடக்கம்
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED failed");
+    for(;;);
+  }
+  display.clearDisplay();
+  drawRobotFace(true); // ஆரம்பத்தில் ரோபோ முகம் தெரியும்
+
+  // Wi-Fi இணைப்பு
+  WiFi.begin(ssid, password);
+  int retry = 0;
+  while (WiFi.status() != WL_CONNECTED && retry < 15) {
+    delay(500);
+    retry++;
+  }
+}
+
+void loop() {
+  // போனிலிருந்து Bluetooth வழியாக கட்டளை வந்தால் படிக்கும்
+  if (SerialBT.available()) {
+    String command = SerialBT.readStringUntil('\n');
+    command.trim();
+    handleCommand(command);
+  }
+
+  // எந்த வேலையும் இல்லாதபோது OLED-ல் ரோபோ கண் சிமிட்டும்
+  if (!isSpeaking && millis() - lastBlink > 3000) {
+    eyesOpen = !eyesOpen;
+    drawRobotFace(eyesOpen);
+    lastBlink = millis();
+    if (!eyesOpen) delay(200); // கண் சிமிட்டும் நேரம்
+  }
+}
+
+// கட்டளைகளைச் செயல்படுத்தும் பகுதி
+void handleCommand(String cmd) {
+  if (cmd == "FORWARD") {
+    moveForward();
+  } else if (cmd == "BACKWARD") {
+    moveBackward();
+  } else if (cmd == "LEFT") {
+    turnLeft();
+    delay(500);
+    stopCar();
+  } else if (cmd == "RIGHT") {
+    turnRight();
+    delay(500);
+    stopCar();
+  } else if (cmd == "UTURN") {
+    turnRight();
+    delay(1100); // U-Turn திரும்பும் நேரம் (தேவைப்பட்டால் மாற்றலாம்)
+    stopCar();
+  } else if (cmd == "SPIN360") {
+    turnRight();
+    delay(2200); // 360 டிகிரி சுற்றும் நேரம் (தேவைப்பட்டால் மாற்றலாம்)
+    stopCar();
+  } else if (cmd == "STOP") {
+    stopCar();
+  } else {
+    // மேலே உள்ள கட்டளைகள் தவிர வேறு கேள்வி கேட்டால் AI-க்கு அனுப்பும்
+    askAI(cmd);
+  }
+}
+
+// கார் நகரும் செயல்பாடுகள்
+void moveForward() {
+  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+}
+
+void moveBackward() {
+  digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+}
+
+void turnLeft() {
+  digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+}
+
+void turnRight() {
+  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+}
+
+void stopCar() {
+  digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
+}
+
+// சாதாரண நேரத்தில் OLED-ல் தெரியும் ரோபோ முகம்
+void drawRobotFace(bool open) {
+  display.clearDisplay();
+  if (open) {
+    display.fillRoundRect(25, 15, 25, 25, 5, WHITE); // இடது கண்
+    display.fillRoundRect(78, 15, 25, 25, 5, WHITE); // வலது கண்
+  } else {
+    display.fillRect(25, 27, 25, 4, WHITE); // மூடிய இடது கண்
+    display.fillRect(78, 27, 25, 4, WHITE); // மூடிய வலது கண்
+  }
+  // சிரிக்கும் வாய்
+  display.drawLine(45, 50, 83, 50, WHITE);
+  display.drawLine(40, 46, 45, 50, WHITE);
+  display.drawLine(83, 50, 88, 46, WHITE);
+  display.display();
+}
+
+// Wi-Fi வழியாக AI-யிடம் கேள்வி கேட்டு OLED-ல் பதில் காட்டுதல்
+void askAI(String question) {
+  isSpeaking = true;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(0, 10);
+  display.println("Thinking...");
+  display.display();
+
+  // ஸ்பீக்கரில் சிறிய பீப் சத்தம் (பதில் தயாராவதைக் குறிக்க)
+  tone(SPEAKER_PIN, 1000, 200);
+
+  if (WiFi.status() == WL_CONNECTED) {
+    HTTPClient http;
+    String url = "https://googleapis.com" + geminiApiKey;
+    http.begin(url);
+    http.addHeader("Content-Type", "application/json");
+
+    String payload = "{\"contents\":[{\"parts\":[{\"text\":\"Answer in 1 short sentence in English: " + question + "\"}]}]}";
+    int httpResponseCode = http.POST(payload);
+
+    if (httpResponseCode > 0) {
+      String response = http.getString();
+      DynamicJsonDocument doc(2048);
+      deserializeJson(doc, response);
+      String answer = doc["candidates"][0]["content"]["parts"][0]["text"].as<String>();
+
+      // OLED டிஸ்ப்ளேவில் பதிலைக் காட்டுதல்
+      display.clearDisplay();
+      display.setCursor(0, 0);
+      display.println(answer);
+      display.display();
+      
+      // ஸ்பீக்கரில் சத்தம் எழுப்புதல்
+      tone(SPEAKER_PIN, 800, 150);
+      delay(200);
+      tone(SPEAKER_PIN, 1200, 200);
+      
+      delay(6000); // 6 வினாடிகள் பதிலைப் படிக்க நேரம் கொடுக்கும்
+    }
+    http.end();
+  } else {
+    display.clearDisplay();
+    display.setCursor(0, 10);
+    display.println("No Wi-Fi!");
+    display.display();
+    delay(2000);
+  }
+  isSpeaking = false;
+}
